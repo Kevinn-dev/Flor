@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flor para Jarethzy</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: #000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            cursor: none;
+        }
+        canvas { display: block; }
+        #hint {
+            position: fixed;
+            bottom: 32px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: rgba(255,255,255,0.35);
+            font-family: 'Courier New', monospace;
+            font-size: 13px;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            pointer-events: none;
+            transition: opacity 1s;
+        }
+        #hint.hidden { opacity: 0; }
+    </style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="hint">toca la pantalla para dibujar</div>
+<script>
+const canvas = document.getElementById('canvas');
+const ctx    = canvas.getContext('2d');
+const hint   = document.getElementById('hint');
+
+const W = 800, H = 800;
+const CX = W / 2; // 400
+const CY = H / 2; // 400
+
+canvas.width        = W;
+canvas.height       = H;
+canvas.style.width  = W + 'px';
+canvas.style.height = H + 'px';
+
+// Paleta perceptualmente equilibrada — azules/violetas con mayor brillo
+const PETAL_COLORS = [
+    [255,  30,  30],  //  0 rojo
+    [255,  80,   0],  //  1 naranja-rojo
+    [255, 140,   0],  //  2 naranja
+    [255, 210,   0],  //  3 amarillo
+    [160, 230,   0],  //  4 amarillo-verde
+    [ 30, 215,  60],  //  5 verde
+    [  0, 200, 160],  //  6 verde-cian
+    [  0, 190, 255],  //  7 cian
+    [ 50, 110, 255],  //  8 azul
+    [110,  50, 255],  //  9 azul-violeta
+    [190,  40, 255],  // 10 violeta
+    [255,  30, 160],  // 11 rosa-magenta
+];
+
+// ── Geometría ──────────────────────────────────────────────────
+// Sin setTransform: todos los puntos se calculan directamente
+// en coordenadas de canvas con origen en (CX, CY).
+// Ángulo 0 = derecha, aumenta en sentido horario (Y apunta hacia abajo).
+
+const NUM_PETALS = 12;
+const ARC_RADIUS = 160;
+const ARC_EXTENT = 75;   // grados que abarca cada arco
+const STEPS      = 40;   // segmentos por arco
+const NUM_LINES  = 55;   // contornos concéntricos por pétalo
+
+function petalPoints(petalIndex, scale) {
+    const deg2rad   = Math.PI / 180;
+    // Ángulo inicial del pétalo (distribuidos uniformemente)
+    const heading0  = petalIndex * (360 / NUM_PETALS);
+    const stepAngle = ARC_EXTENT / STEPS;
+    const r         = ARC_RADIUS * scale;
+
+    // Empezamos en el centro del canvas
+    let x = CX, y = CY;
+    let heading = heading0; // grados, sentido anti-horario desde eje X
+
+    const pts = [{ x, y }];
+
+    // Arco 1: desde el centro hacia la punta del pétalo
+    for (let k = 0; k < STEPS; k++) {
+        // Centro del círculo auxiliar: 90° a la izquierda de heading
+        const cX = x + r * Math.cos((heading + 90) * deg2rad);
+        const cY = y - r * Math.sin((heading + 90) * deg2rad); // Y invertido en canvas
+        const startA = (heading - 90) * deg2rad;
+        const endA   = startA - stepAngle * deg2rad;           // sentido horario en canvas
+        x = cX + r * Math.cos(endA);
+        y = cY - r * Math.sin(endA);
+        heading += stepAngle;
+        pts.push({ x, y });
+    }
+
+    // Giro en la punta
+    heading += (180 - ARC_EXTENT);
+
+    // Arco 2: desde la punta de vuelta al centro
+    for (let k = 0; k < STEPS; k++) {
+        const cX = x + r * Math.cos((heading + 90) * deg2rad);
+        const cY = y - r * Math.sin((heading + 90) * deg2rad);
+        const startA = (heading - 90) * deg2rad;
+        const endA   = startA - stepAngle * deg2rad;
+        x = cX + r * Math.cos(endA);
+        y = cY - r * Math.sin(endA);
+        heading += stepAngle;
+        pts.push({ x, y });
+    }
+
+    return pts;
+}
+
+// Pre-genera todos los trazos: capa por capa
+const allStrokes = [];
+for (let li = 0; li < NUM_LINES; li++) {
+    const scale = (li + 1) / NUM_LINES;
+    // Alpha: líneas interiores muy tenues, exteriores brillantes
+    const alpha = 0.15 + 0.85 * Math.pow(scale, 0.6);
+    for (let pi = 0; pi < NUM_PETALS; pi++) {
+        const [r, g, b] = PETAL_COLORS[pi % PETAL_COLORS.length];
+        allStrokes.push({
+            color:  `rgba(${r},${g},${b},${alpha})`,
+            width:  0.4 + 0.7 * scale,
+            points: petalPoints(pi, scale),
+        });
+    }
+}
+
+const TOTAL = allStrokes.length;
+
+// Offscreen para trazos completados
+const off    = document.createElement('canvas');
+off.width    = W;
+off.height   = H;
+const offCtx = off.getContext('2d');
+
+function drawStroke(c, stroke, upTo) {
+    const pts = stroke.points;
+    const end = (upTo != null) ? upTo : pts.length;
+    if (end < 2) return;
+    c.beginPath();
+    c.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < end; i++) c.lineTo(pts[i].x, pts[i].y);
+    if (upTo == null) c.closePath();
+    c.strokeStyle = stroke.color;
+    c.lineWidth   = stroke.width;
+    c.stroke();
+}
+
+function drawCenter(c) {
+    // Halo
+    const grad = c.createRadialGradient(CX, CY, 0, CX, CY, 38);
+    grad.addColorStop(0, 'rgba(255,255,255,0.22)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    c.beginPath(); c.arc(CX, CY, 38, 0, Math.PI*2);
+    c.fillStyle = grad; c.fill();
+    // Círculo negro
+    c.beginPath(); c.arc(CX, CY, 20, 0, Math.PI*2);
+    c.fillStyle = '#000'; c.fill();
+    // Punto blanco
+    c.beginPath(); c.arc(CX, CY, 7, 0, Math.PI*2);
+    c.fillStyle = 'rgba(255,255,255,0.95)'; c.fill();
+}
+
+function drawCursor(c, x, y) {
+    c.beginPath(); c.arc(x, y, 10, 0, Math.PI*2);
+    c.strokeStyle = 'rgba(255,255,255,0.55)';
+    c.lineWidth = 1; c.stroke();
+    c.beginPath(); c.arc(x, y, 2, 0, Math.PI*2);
+    c.fillStyle = 'white'; c.fill();
+}
+
+// Estado
+let strokeIdx = 0;
+let pointIdx  = 0;
+let pending   = 0;
+let lastMouse = null;
+let mouseX    = -999, mouseY = -999;
+let hintShown = false;
+
+const SPEED = 0.9; // puntos por pixel de movimiento
+
+function loop() {
+    requestAnimationFrame(loop);
+
+    // Fondo
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+
+    // Pegar trazos completados
+    ctx.drawImage(off, 0, 0);
+
+    // Avanzar dibujo según pending
+    while (pending > 0 && strokeIdx < TOTAL) {
+        const stroke = allStrokes[strokeIdx];
+        const total  = stroke.points.length;
+        const step   = Math.min(Math.ceil(pending), total - pointIdx);
+        pointIdx += step;
+        pending  -= step;
+
+        if (pointIdx >= total) {
+            drawStroke(offCtx, stroke, null);
+            strokeIdx++;
+            pointIdx = 0;
+        }
+    }
+
+    // Trazo parcial actual
+    if (strokeIdx < TOTAL && pointIdx > 1) {
+        drawStroke(ctx, allStrokes[strokeIdx], pointIdx);
+    }
+
+    drawCenter(ctx);
+    if (mouseX > 0) drawCursor(ctx, mouseX, mouseY);
+}
+
+// Eventos
+function getPos(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+        x: (clientX - rect.left) * (W / rect.width),
+        y: (clientY - rect.top)  * (H / rect.height),
+    };
+}
+
+canvas.addEventListener('mousemove', (e) => {
+    const p = getPos(e.clientX, e.clientY);
+    mouseX = p.x; mouseY = p.y;
+    if (!hintShown) { hintShown = true; hint.classList.add('hidden'); }
+    if (lastMouse) {
+        const dx = p.x - lastMouse.x, dy = p.y - lastMouse.y;
+        pending += Math.sqrt(dx*dx + dy*dy) * SPEED;
+    }
+    lastMouse = p;
+});
+
+canvas.addEventListener('mouseleave', () => { lastMouse = null; mouseX = -999; });
+
+canvas.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    const p = getPos(e.touches[0].clientX, e.touches[0].clientY);
+    mouseX = p.x; mouseY = p.y;
+    if (!hintShown) { hintShown = true; hint.classList.add('hidden'); }
+    if (lastMouse) {
+        const dx = p.x - lastMouse.x, dy = p.y - lastMouse.y;
+        pending += Math.sqrt(dx*dx + dy*dy) * SPEED;
+    }
+    lastMouse = p;
+}, { passive: false });
+
+canvas.addEventListener('touchend', () => { lastMouse = null; });
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
